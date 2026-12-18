@@ -76,6 +76,38 @@ pub trait Tools {
         let _ = (reference, argument, value);
         Vec::new()
     }
+    /// Told as a client initializes, before the server answers it: what the client says of itself
+    /// (`clientInfo`, its own say, never proof of who it is) and what it says it can do
+    /// (`capabilities`). Either is `null` when the client didn't send it.
+    fn initialize(&mut self, client_info: &Value, client_capabilities: &Value) {
+        let _ = (client_info, client_capabilities);
+    }
+    /// The capabilities beyond MCP's own the app offers, by name (`capabilities.experimental` at
+    /// `initialize`): an object, or anything else for none.
+    fn experimental(&self) -> Value {
+        Value::Null
+    }
+    /// Whether the app tells a client of changes to resources it subscribes to (MCP's
+    /// `resources.subscribe`): then `resources/subscribe` and `resources/unsubscribe` are served,
+    /// and the app sends `notifications/resources/updated` ([`crate::notification`]) itself.
+    fn subscribes(&self) -> bool {
+        false
+    }
+    /// Subscribe the client to resource `uri`; `Err` says why it can't be (no such resource).
+    fn subscribe(&mut self, uri: &str) -> Result<(), String> {
+        Err(format!("resource `{uri}` can't be subscribed to"))
+    }
+    /// Stop telling the client of changes to resource `uri`.
+    fn unsubscribe(&mut self, uri: &str) -> Result<(), String> {
+        let _ = uri;
+        Ok(())
+    }
+}
+
+/// A notification of `method` with `params` (JSON-RPC 2.0, no id), as one line without its newline:
+/// for an app to write between replies, a line at a time, as [`Server::serve`] writes its own.
+pub fn notification(method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
 }
 
 /// Who the server says it is at `initialize`, and the longest request line it reads.
@@ -266,6 +298,7 @@ impl<T: Tools> Server<T> {
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         match method {
             "initialize" => {
+                self.tools.initialize(params.get("clientInfo").unwrap_or(&Value::Null), params.get("capabilities").unwrap_or(&Value::Null));
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION);
                 let version = if SUPPORTED_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSION };
                 let Info { name, title, version: server_version, .. } = self.info;
@@ -304,6 +337,11 @@ impl<T: Tools> Server<T> {
                     .ok_or_else(|| (RESOURCE_NOT_FOUND, format!("unknown resource `{uri}`")))?
                     .map_err(|e| (INTERNAL_ERROR, e))?;
                 Ok(json!({"contents": [contents.block(uri)]}))
+            }
+            "resources/subscribe" | "resources/unsubscribe" if self.tools.subscribes() => {
+                let uri = params.get("uri").and_then(Value::as_str).ok_or((INVALID_PARAMS, "missing resource `uri`".to_string()))?;
+                let done = if method == "resources/subscribe" { self.tools.subscribe(uri) } else { self.tools.unsubscribe(uri) };
+                done.map(|()| json!({})).map_err(|e| (INVALID_PARAMS, e))
             }
             "prompts/get" if !self.tools.prompts().is_empty() => {
                 let name = params.get("name").and_then(Value::as_str).ok_or((INVALID_PARAMS, "missing prompt `name`".to_string()))?;
@@ -352,12 +390,19 @@ impl<T: Tools> Server<T> {
         let mut capabilities = json!({"tools": {"listChanged": false}});
         if !self.tools.resources().is_empty() || !self.tools.resource_templates().is_empty() {
             capabilities["resources"] = json!({"listChanged": false});
+            if self.tools.subscribes() {
+                capabilities["resources"]["subscribe"] = json!(true);
+            }
         }
         if !self.tools.prompts().is_empty() {
             capabilities["prompts"] = json!({"listChanged": false});
         }
         if self.completes() {
             capabilities["completions"] = json!({});
+        }
+        let experimental = self.tools.experimental();
+        if experimental.as_object().is_some_and(|o| !o.is_empty()) {
+            capabilities["experimental"] = experimental;
         }
         capabilities
     }

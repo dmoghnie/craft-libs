@@ -3,7 +3,8 @@
 //! a call's arguments against them, and the content blocks tools reply with (text, images).
 //!
 //! An app implements [`Tools`]: what its tools are, how each one runs, its instructions, and the
-//! resources, resource templates and prompts it serves, if any. [`Server`] speaks the protocol
+//! resources, resource templates and prompts it serves, if any, whether it tells a client of
+//! changes to resources it subscribes to, and capabilities of its own. [`Server`] speaks the protocol
 //! around them and tells a client at `initialize` only what the app serves. Nothing here knows any
 //! app's design, engine or renderer.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -14,8 +15,8 @@ mod schema;
 mod server;
 
 pub use content::{Contents, base64, image_result, text_result};
-pub use schema::{Effect, check_arguments, object, string, tool};
-pub use server::{Incoming, Info, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, read_message, response};
+pub use schema::{Effect, check_arguments, check_output, object, string, tool};
+pub use server::{Incoming, Info, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, notification, read_message, response};
 
 #[cfg(test)]
 mod tests;

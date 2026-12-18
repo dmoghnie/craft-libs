@@ -2,6 +2,14 @@
 
 All crates share the workspace version. See [the versioning policy](docs/versioning.md).
 
+## Unreleased (MailCraft's fork)
+
+- **craft-mcp-server:** resource subscriptions (`Tools::subscribes`, `subscribe`, `unsubscribe`),
+  capabilities of the app's own (`Tools::experimental`), the client's `clientInfo` and
+  `capabilities` as it initializes (`Tools::initialize`), `notification()` to format a
+  notification line, and `check_output()` to check a tool's `structuredContent` against its
+  `outputSchema`. All off by default.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

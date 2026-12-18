@@ -61,26 +61,39 @@ fn type_matches(t: &str, v: &Value) -> bool {
     }
 }
 
-/// Check `args` against tool `name`'s input schema as `defs` list it (top level): unknown tool,
-/// missing required arguments, unknown arguments, type and enum mismatches.
-pub fn check_arguments(defs: &[Value], name: &str, args: &Value) -> Result<(), String> {
-    let def = defs.iter().find(|d| d["name"] == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
-    let schema = &def["inputSchema"];
-    let Some(a) = args.as_object() else { return Err(format!("{name}: arguments must be an object")) };
+/// How [`check_top`] reads an object against a schema.
+struct Reading<'a> {
+    /// What a key is called in its messages (`argument`).
+    noun: &'a str,
+    /// Keys the schema doesn't list are refused whatever it says (not only where
+    /// `additionalProperties` is `false`).
+    others_refused: bool,
+    /// A key given as `null` counts as left out.
+    null_is_absent: bool,
+}
+
+/// Check `a` against object `schema` at the top level: missing required keys, unknown keys, type
+/// and enum mismatches.
+fn check_top(schema: &Value, a: &serde_json::Map<String, Value>, name: &str, how: &Reading<'_>) -> Result<(), String> {
+    let noun = how.noun;
     for r in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        if a.get(r).is_none_or(Value::is_null) {
-            return Err(format!("{name}: missing required argument `{r}`"));
+        if a.get(r).is_none_or(|v| how.null_is_absent && v.is_null()) {
+            return Err(format!("{name}: missing required {noun} `{r}`"));
         }
     }
     let props = schema["properties"].as_object();
+    let others_refused = how.others_refused || schema["additionalProperties"] == false;
     for (k, v) in a {
         let Some(p) = props.and_then(|p| p.get(k)) else {
+            if !others_refused {
+                continue;
+            }
             let valid: Vec<&str> = props.map(|p| p.keys().map(String::as_str).collect()).unwrap_or_default();
             let valid = if valid.is_empty() { "none".to_string() } else { valid.join(", ") };
             let k: String = k.chars().take(64).collect();
-            return Err(format!("{name}: unknown argument `{k}`; its arguments are: {valid}"));
+            return Err(format!("{name}: unknown {noun} `{k}`; its {noun}s are: {valid}"));
         };
-        if v.is_null() {
+        if how.null_is_absent && v.is_null() {
             continue;
         }
         // An argument of several types lists them as `anyOf` (Gemini refuses a list of types).
@@ -95,7 +108,7 @@ pub fn check_arguments(defs: &[Value], name: &str, args: &Value) -> Result<(), S
         });
         if !ok {
             let expected = if types.len() == 1 { types[0].clone() } else { Value::Array(types.into_iter().cloned().collect()) };
-            return Err(format!("{name}: argument `{k}` must be of type {expected}"));
+            return Err(format!("{name}: {noun} `{k}` must be of type {expected}"));
         }
         if let Some(allowed) = p["enum"].as_array()
             && !allowed.contains(v)
@@ -104,6 +117,32 @@ pub fn check_arguments(defs: &[Value], name: &str, args: &Value) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// Check `args` against tool `name`'s input schema as `defs` list it (top level): unknown tool,
+/// missing required arguments, unknown arguments, type and enum mismatches.
+pub fn check_arguments(defs: &[Value], name: &str, args: &Value) -> Result<(), String> {
+    let def = defs.iter().find(|d| d["name"] == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
+    let Some(a) = args.as_object() else { return Err(format!("{name}: arguments must be an object")) };
+    check_top(&def["inputSchema"], a, name, &Reading { noun: "argument", others_refused: true, null_is_absent: true })
+}
+
+/// Check tool `name`'s `result` (MCP `CallToolResult`) against its output schema as `defs` list
+/// it (top level), for an app's tests: a tool with an `outputSchema` must give `structuredContent`,
+/// an object with every required key, of the types and among the values the schema says, and no
+/// key it doesn't list where it says `additionalProperties: false`. A result that is an error
+/// (`isError`), or of a tool listed without an output schema, passes.
+pub fn check_output(defs: &[Value], name: &str, result: &Value) -> Result<(), String> {
+    let def = defs.iter().find(|d| d["name"] == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
+    let Some(schema) = def.get("outputSchema") else { return Ok(()) };
+    if result["isError"] == true {
+        return Ok(());
+    }
+    let Some(structured) = result.get("structuredContent") else {
+        return Err(format!("{name}: no `structuredContent`, which its output schema needs"));
+    };
+    let Some(o) = structured.as_object() else { return Err(format!("{name}: `structuredContent` must be an object")) };
+    check_top(schema, o, name, &Reading { noun: "output key", others_refused: false, null_is_absent: false })
 }
 
 /// Check `args` against prompt `name` as `defs` list it (MCP `Prompt`): unknown prompt, missing

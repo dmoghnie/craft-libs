@@ -552,3 +552,123 @@ fn every_option_on_survives_hostile_input() {
     assert_eq!(replies[1]["error"]["code"], -32700);
     assert_eq!(replies.last().map(|r| &r["result"]), Some(&json!({})));
 }
+
+/// An app with a resource it tells subscribers of, a capability of its own, and an ear for who the
+/// client says it is.
+#[derive(Default)]
+struct Watched {
+    met: Vec<(Value, Value)>,
+    subscribed: Vec<String>,
+}
+
+impl Tools for Watched {
+    fn instructions(&self) -> String {
+        "Watched test tools.".into()
+    }
+    fn list(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+    fn call(&mut self, _: &str, _: &Value) -> Value {
+        text_result("", true)
+    }
+    fn resources(&self) -> Vec<Value> {
+        vec![json!({"uri": "app://news", "name": "news"})]
+    }
+    fn initialize(&mut self, client_info: &Value, client_capabilities: &Value) {
+        self.met.push((client_info.clone(), client_capabilities.clone()));
+    }
+    fn experimental(&self) -> Value {
+        json!({"app/push": {}})
+    }
+    fn subscribes(&self) -> bool {
+        true
+    }
+    fn subscribe(&mut self, uri: &str) -> Result<(), String> {
+        if uri != "app://news" {
+            return Err(format!("no resource `{uri}`"));
+        }
+        self.subscribed.push(uri.into());
+        Ok(())
+    }
+    fn unsubscribe(&mut self, uri: &str) -> Result<(), String> {
+        self.subscribed.retain(|u| u != uri);
+        Ok(())
+    }
+}
+
+#[test]
+fn subscribing_to_a_resource_and_capabilities_of_the_apps_own() {
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"roots": {}}, "clientInfo": {"name": "client", "version": "2"}}});
+    let (mut s, replies) = serve_with(
+        Watched::default(),
+        &[
+            init,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "resources/subscribe", "params": {"uri": "app://news"}}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "resources/subscribe", "params": {"uri": "app://other"}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "resources/subscribe", "params": {}}),
+            json!({"jsonrpc": "2.0", "id": 5, "method": "resources/subscribe", "params": {"uri": 7}}),
+            json!({"jsonrpc": "2.0", "id": 6, "method": "resources/unsubscribe", "params": {"uri": "app://news"}}),
+            json!({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": "junk"}),
+        ],
+    );
+    let caps = &replies[0]["result"]["capabilities"];
+    assert_eq!(caps["resources"], json!({"listChanged": false, "subscribe": true}));
+    assert_eq!(caps["experimental"], json!({"app/push": {}}));
+    assert_eq!(s.tools().met[0], (json!({"name": "client", "version": "2"}), json!({"roots": {}})));
+    // A client that says nothing of itself is met with nulls.
+    assert_eq!(s.tools().met[1], (Value::Null, Value::Null));
+    assert_eq!(replies[1]["result"], json!({}));
+    assert_eq!(replies[2]["error"]["code"], -32602, "{}", replies[2]);
+    assert_eq!(replies[3]["error"]["code"], -32602);
+    assert_eq!(replies[4]["error"]["code"], -32602);
+    assert_eq!(replies[5]["result"], json!({}));
+    assert!(s.tools().subscribed.is_empty(), "unsubscribed again");
+}
+
+#[test]
+fn an_app_that_doesnt_subscribe_says_nothing_of_it() {
+    let (_, replies) = serve(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": PROTOCOL_VERSION}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "resources/subscribe", "params": {"uri": "app://news"}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "resources/unsubscribe", "params": {"uri": "app://news"}}),
+    ]);
+    let caps = &replies[0]["result"]["capabilities"];
+    assert!(caps.get("experimental").is_none() && caps.get("resources").is_none(), "{caps}");
+    assert_eq!(replies[1]["error"]["code"], -32601);
+    assert_eq!(replies[2]["error"]["code"], -32601);
+}
+
+#[test]
+fn a_notification_is_one_line_with_no_id() {
+    let line = crate::notification("notifications/resources/updated", json!({"uri": "app://news\nsecond"}));
+    assert!(!line.contains('\n'), "{line}");
+    let v: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v, json!({"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": "app://news\nsecond"}}));
+}
+
+#[test]
+fn a_tools_structured_content_is_checked_against_its_output_schema() {
+    let out = json!({"type": "object", "properties": {"n": {"type": "integer"}, "kind": {"type": "string", "enum": ["a", "b"]}}, "required": ["n"], "additionalProperties": false});
+    let mut open = out.clone();
+    open["additionalProperties"] = json!(true);
+    let defs = [
+        json!({"name": "t", "inputSchema": object(json!({}), &[]), "outputSchema": out}),
+        json!({"name": "open", "inputSchema": object(json!({}), &[]), "outputSchema": open}),
+        json!({"name": "plain", "inputSchema": object(json!({}), &[])}),
+    ];
+    let result = |s: Value| json!({"content": [], "structuredContent": s});
+    let check = |name: &str, r: Value| crate::check_output(&defs, name, &r);
+    assert_eq!(check("t", result(json!({"n": 1, "kind": "a"}))), Ok(()));
+    assert!(check("t", result(json!({}))).unwrap_err().contains("missing required output key `n`"));
+    assert!(check("t", result(json!({"n": null}))).unwrap_err().contains("must be of type"), "null isn't an integer");
+    assert!(check("t", result(json!({"n": "1"}))).unwrap_err().contains("must be of type"));
+    assert!(check("t", result(json!({"n": 1, "kind": "c"}))).unwrap_err().contains("must be one of"));
+    assert!(check("t", result(json!({"n": 1, "extra": 1}))).unwrap_err().contains("unknown output key `extra`"));
+    assert_eq!(check("open", result(json!({"n": 1, "extra": 1}))), Ok(()), "other keys allowed where the schema allows them");
+    assert!(check("t", result(json!([1]))).unwrap_err().contains("must be an object"));
+    assert!(check("t", json!({"content": []})).unwrap_err().contains("no `structuredContent`"));
+    assert_eq!(check("t", json!({"content": [], "isError": true})), Ok(()), "an error needs none");
+    assert_eq!(check("plain", json!({"content": []})), Ok(()), "a tool with no output schema");
+    assert!(check("nope", result(json!({}))).unwrap_err().contains("unknown tool"));
+}

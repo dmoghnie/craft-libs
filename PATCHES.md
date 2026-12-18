@@ -12,3 +12,12 @@ Base: `b24eba64758f1b9135e7a3afab1af88260f9323b`.
    the app's reply and never read the socket. An app that opts a method in gets `running` at once
    for it, the result through `control.pending`, and the request's ticket cancelled when the
    connection ends unanswered. Reported upstream as storytold/craft-libs issue 6424.
+2. **Resource subscriptions, the app's own capabilities, the client's say, notifications and a
+   check of tool outputs** (`craft-mcp-server`). `Tools::subscribes`, `subscribe` and
+   `unsubscribe` serve `resources/subscribe` and `resources/unsubscribe` and set
+   `resources.subscribe` at `initialize`; `Tools::experimental` is merged into the capabilities
+   as `experimental`; `Tools::initialize` is told the client's `clientInfo` and `capabilities`
+   before the server answers; `notification(method, params)` formats a notification line for an
+   app to write between replies; `check_output(defs, name, result)` checks a result's
+   `structuredContent` against the tool's `outputSchema` at the top level, for an app's tests.
+   Each is off, or a no-op, by default. MailCraft's MCP server tells agents of new mail with them.
